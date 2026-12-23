@@ -4,7 +4,9 @@
 
 按你**自己的实际电耗**估算还能开多远，在车机顶部状态栏或左侧快捷栏常驻显示，并记录每次行程的里程、时长、电耗和能耗分项。不需要联网，不需要 Root，不读取位置。
 
-![行程汇总](screenshots/summary-night.png)
+<img src="screenshots/summary-night.png" alt="行程汇总" width="560">
+
+> **安装后请先正常行驶约 50 km。** App 需要用这段路学习你的实际电耗，在此之前预估续航可能偏差较大，之后会更加准确。
 
 ---
 
@@ -34,41 +36,17 @@
 
 ## 界面预览
 
-> 行程汇总和行程能耗的截图使用演示数据。桌面与设置为实车截图，头像已遮盖，底栏已裁去。
+> 行程汇总和续航曲线的截图使用演示数据。
 
-### 桌面组件
-
-**常规样式**（点击后展开卡片）
-
-![常规样式](screenshots/home-normal.jpg)
-
-**胶囊样式**
-
-![胶囊样式](screenshots/home-capsule.jpg)
-
-**侧栏样式**（电量显示在左侧快捷栏，不占用语音窗）
-
-![侧栏样式](screenshots/home-sidebar.jpg)
-
-### 行程能耗
-
-**能耗曲线**：黄色高于平均，绿色低于平均，点按可查看该处数值
-
-![能耗曲线](screenshots/energy-use.png)
-
-**续航曲线**
-
-![续航曲线](screenshots/energy-range.png)
-
-### 日间模式
-
-![日间模式](screenshots/summary-day.png)
-
-### 设置与学习记录
-
-![设置](screenshots/settings.png)
-
-![组件学习记录](screenshots/record.png)
+| 常规样式 | 胶囊样式 |
+|:---:|:---:|
+| <img src="screenshots/home-normal.jpg" alt="常规样式" width="400"> | <img src="screenshots/home-capsule.jpg" alt="胶囊样式" width="400"> |
+| **侧栏样式** | **日间模式** |
+| <img src="screenshots/home-sidebar.jpg" alt="侧栏样式" width="400"> | <img src="screenshots/summary-day.png" alt="日间模式" width="400"> |
+| **能耗曲线**（点按可查看该处数值） | **续航曲线** |
+| <img src="screenshots/energy-use.png" alt="能耗曲线" width="400"> | <img src="screenshots/energy-range.png" alt="续航曲线" width="400"> |
+| **设置** | **组件学习记录** |
+| <img src="screenshots/settings.png" alt="设置" width="400"> | <img src="screenshots/record.png" alt="组件学习记录" width="400"> |
 
 ---
 
@@ -115,7 +93,7 @@ appops set com.sgmwstarlight.starrange SYSTEM_ALERT_WINDOW allow; appops set com
 
 - **组件样式、位置和显示内容**在「设置」中切换，立即生效。关闭「显示组件」后仍会继续统计。
 - **本次行程**从开机后首次挂入 D 挡或 R 挡开始。换挡、停车、熄屏都不会清零，熄火且车机休眠后，下次上车重新开始。
-- **刚安装时预估不准是正常的。** 满电续航的初始值为 380 km，它的影响在前 50 km 内逐渐降为零，之后完全由你的实际电耗决定。
+- **安装后行驶满 50 km，预估续航才会更加准确。** 满电续航的初始值为 380 km，它的影响在前 50 km 内逐渐降为零，之后完全由你的实际电耗决定。
 - 安装之前的里程和电耗无法补回，统计从安装后开始。
 - 升级时直接覆盖安装即可保留统计。卸载或清除应用数据会丢失全部记录。
 

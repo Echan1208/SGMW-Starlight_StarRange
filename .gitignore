@@ -1,0 +1,14 @@
+# Build output
+/build/
+/dist/
+/preview/
+*.apk
+*.idsig
+
+# Signing keys must never be committed
+*.p12
+*.jks
+*.keystore
+
+# macOS
+.DS_Store

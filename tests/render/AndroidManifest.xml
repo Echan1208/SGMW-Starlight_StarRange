@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sgmwstarlight.starrange.screencheck">
+    <uses-sdk android:minSdkVersion="25" android:targetSdkVersion="25"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
+    <application android:debuggable="true" android:allowBackup="false" android:label="StarRange UI Test">
+        <activity android:name=".BarCheck" android:excludeFromRecents="true" android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"/>
+    </application>
+    <instrumentation android:name="com.sgmwstarlight.starrange.ScreenCheck"
+        android:targetPackage="com.sgmwstarlight.starrange.screencheck"/>
+</manifest>

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.sgmwstarlight.starrange" android:versionCode="23" android:versionName="0.1.0">
+    package="com.sgmwstarlight.starrange" android:versionCode="27" android:versionName="0.1.1">
     <!-- The F511C status bar sits above TYPE_APPLICATION_OVERLAY.
          Use the same legacy SYSTEM_ALERT layer as the adjacent recorder. -->
     <uses-sdk android:minSdkVersion="25" android:targetSdkVersion="25" />
@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <!-- Only for 127.0.0.1:5557, the head unit's own debugging service. See AutoGrant. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="里程记录" android:icon="@drawable/ic_range"
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar" android:supportsRtl="false">

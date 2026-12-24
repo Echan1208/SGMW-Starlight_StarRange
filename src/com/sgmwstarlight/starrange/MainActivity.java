@@ -19,6 +19,7 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import static com.sgmwstarlight.starrange.MileageUi.*;
 
 /** A normal full-size app window. Only the learning and permission sheets are dialogs. */
@@ -37,6 +38,7 @@ public final class MainActivity extends Activity implements Dashboard.Actions {
     private Dialog sheet;
     private boolean learningOpen, accessOpen;
     private int permissionState=-1;
+    private boolean granting;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -185,14 +187,12 @@ public final class MainActivity extends Activity implements Dashboard.Actions {
     private void showSetup() {
         permissionState=permissions();
         boolean needsOverlay=(permissionState&OVERLAY)==0;
-        boolean canOpen=settingsPage(needsOverlay)!=null;
         LinearLayout body=openSheet(needsOverlay?"启用续航组件":"跟随桌面壁纸配色",false);
         if(needsOverlay) setupLine(body,"悬浮窗","在顶部状态栏或左侧快捷栏显示续航和电量。");
         if((permissionState&USAGE)==0)
             setupLine(body,"使用情况访问（可选）","识别桌面以切换图标颜色，不保存其他应用的使用记录。");
         ui.gap(body,1,10);
-        TextView note=ui.text(canOpen?"同意后将打开系统设置，请在车机上确认授权。":
-                "本车未提供对应的系统授权页。可先使用里程统计，稍后再授权。",19,ui.muted,false);
+        TextView note=ui.text("同意后，应用会通过车机自带的调试服务为自己开启以上权限，不需要电脑。临时打开的调试服务用完即关闭。",19,ui.muted,false);
         note.setSingleLine(false);
         body.addView(note,lp(MATCH,66));
         LinearLayout actions=ui.line(false);
@@ -202,18 +202,45 @@ public final class MainActivity extends Activity implements Dashboard.Actions {
         later.setOnClickListener(v->sheet.cancel());
         actions.addView(later,lp(240,64));
         ui.gap(actions,16,1);
-        TextView agree=ui.text(canOpen?"同意并前往授权":"同意并查看授权方法",21,0xffffffff,true);
+        TextView agree=ui.text("同意并自动开启",21,0xffffffff,true);
         agree.setGravity(Gravity.CENTER);
         agree.setBackground(touch(ui.active,22));
         agree.setOnClickListener(v->{
             prefs.edit().putBoolean("accessShown",true).putBoolean("widget",true).apply();
-            sheet.dismiss();
-            continueSetup(permissions());
+            later.setVisibility(View.GONE);
+            autoGrant(agree);
         });
         actions.addView(agree,weighted(0,64,1));
         body.addView(actions,lp(MATCH,76));
         sheet.setOnCancelListener(d->prefs.edit().putBoolean("accessShown",true).apply());
         showSheet();
+    }
+
+    // The owner agreed on this sheet. Ends on the usual pages when it does not work.
+    private void autoGrant(TextView button) {
+        if(granting) return;
+        granting=true;
+        button.setText("正在开启，请稍候…");
+        button.setEnabled(false);
+        Dialog from=sheet;
+        android.content.Context app=getApplicationContext();
+        new Thread(()->{
+            String problem=AutoGrant.run(app);
+            main.post(()->{
+                granting=false;
+                if(isFinishing() || isDestroyed()) return;
+                boolean open=from!=null && from==sheet;
+                if(problem==null) {
+                    if(open) sheet.dismiss();
+                    if(dashboard!=null) dashboard.refreshChoices();
+                    Toast.makeText(this,"权限已开启",Toast.LENGTH_LONG).show();
+                } else if(open) {
+                    Toast.makeText(this,"未能自动开启："+problem,Toast.LENGTH_LONG).show();
+                    sheet.dismiss();
+                    continueSetup(permissions());
+                }
+            });
+        },"AutoGrant").start();
     }
 
     private void setupLine(LinearLayout body,String name,String reason) {
@@ -255,8 +282,16 @@ public final class MainActivity extends Activity implements Dashboard.Actions {
             skip.setGravity(Gravity.CENTER);
             skip.setBackground(touch(ui.soft,24));
             skip.setOnClickListener(v->sheet.dismiss());
+            TextView auto=ui.text("自动开启",21,0xffffffff,true);
+            auto.setGravity(Gravity.CENTER);
+            auto.setBackground(touch(ui.active,24));
+            auto.setOnClickListener(v->autoGrant(auto));
+            LinearLayout actions=ui.line(false);
+            actions.addView(skip,weighted(0,62,1));
+            ui.gap(actions,16,1);
+            actions.addView(auto,weighted(0,62,1));
             ui.gap(body,1,12);
-            body.addView(skip,lp(MATCH,62));
+            body.addView(actions,lp(MATCH,62));
         }
         showSheet();
     }
@@ -291,7 +326,7 @@ public final class MainActivity extends Activity implements Dashboard.Actions {
         LinearLayout body=openSheet("开启"+name,false);
         TextView hint=ui.text("",21,ui.ink,false);
         hint.setSingleLine(false);
-        hint.setText("车机未提供此项设置。请停车后用已获车主授权的手机或电脑连接 ADB。若已进入 shell，只需输入 appops 开头的部分。");
+        hint.setText("自动开启未成功时使用。请停车后用已获车主授权的手机或电脑连接 ADB。若已进入 shell，只需输入 appops 开头的部分。");
         hint.setLineSpacing(6,1);
         body.addView(hint,lp(MATCH,110));
         TextView command=ui.text("",20,ui.ink,false);
@@ -321,7 +356,7 @@ public final class MainActivity extends Activity implements Dashboard.Actions {
             Reading r=RangeService.latest;
             dashboard.update(r,RangeService.journeys);
             if(learningOpen)bindRecord(r);
-            if(accessOpen && permissions()!=permissionState)showAccess();
+            if(accessOpen && !granting && permissions()!=permissionState)showAccess();
             main.postDelayed(this,1000);
         }
     };

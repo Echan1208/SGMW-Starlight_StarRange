@@ -60,7 +60,7 @@ public class RangeTest {
         same(m.sinceKm,3.8);
         push(m,row(14400,150,0)); same(m.remainingKm(),0);
         byte[] current = save(m);
-        byte[] previous = java.util.Arrays.copyOf(current, current.length-77);
+        byte[] previous = java.util.Arrays.copyOf(current, current.length-77-16);
         previous[3] = 3;
         same(restore(previous).remainingKm(),0);
         previous[3] = 2;
@@ -172,7 +172,7 @@ public class RangeTest {
         Sample s = row(seconds,km,soc);
         s.availableKwh=kwh;
         s.ratedKwh=54.6;
-        s.instrumentKm=228;
+        s.instrumentKm=228/45.0*soc; // CLTC, 75% of it is 380 km per full pack
         return s;
     }
     private static void dynamic() throws Exception {
@@ -292,13 +292,15 @@ public class RangeTest {
 
         // An older app stores only the recent window. Import once and preserve a full reading.
         byte[] newFile=save(high);
-        byte[] old=java.util.Arrays.copyOf(newFile,newFile.length-77); old[3]=3;
+        byte[] old=java.util.Arrays.copyOf(newFile,newFile.length-77-16); old[3]=3;
         RangeModel migrated=restore(old);
         same(migrated.history.distance(),50); same(migrated.history.average(),18);
         same(migrated.lastFullKwh,52); same(migrated.sinceKm,60);
         same(restore(save(migrated)).history.distance(),50);
-        try { restore(java.util.Arrays.copyOf(newFile,newFile.length-1)); throw new AssertionError("truncated history"); }
+        try { restore(java.util.Arrays.copyOf(newFile,newFile.length-17)); throw new AssertionError("truncated history"); }
         catch (IOException expected) { checks++; }
+        // Only the appended starting value is cut: the statistics must survive.
+        same(restore(java.util.Arrays.copyOf(newFile,newFile.length-1)).history.distance(),60);
 
         EnergyHistory history=new EnergyHistory();
         history.add(1000,130,false); history.add(0,2,true);
@@ -480,20 +482,20 @@ public class RangeTest {
         ok(r.used.equals("0.1")&&r.monthly.equals("0.5"),"month display");
         ok(r.odometer.equals("10,050.6"),"vehicle odometer");
         byte[] current=save(m);
-        byte[] v4=java.util.Arrays.copyOf(current,current.length-37); v4[3]=4;
+        byte[] v4=java.util.Arrays.copyOf(current,current.length-37-16); v4[3]=4;
         RangeModel partial=restore(v4);
         same(partial.monthlyKm,m.dailyKm);
         ok(!partial.monthMeasured,"old energy spanning months is not inherited");
         RangeModel old=trip(12,true);
         current=save(old);
-        v4=java.util.Arrays.copyOf(current,current.length-37); v4[3]=4;
+        v4=java.util.Arrays.copyOf(current,current.length-37-16); v4[3]=4;
         RangeModel sameMonth=restore(v4);
         same(sameMonth.monthlyKm,60);same(sameMonth.history.distance(),60);
         ok(!sameMonth.monthMeasured,"do not extrapolate truncated energy window");
         RangeModel shortTrip=new RangeModel();
         for(int i=0;i<=360;i++)push(shortTrip,monthRow(T+i*1000,i/60.0,9));
         current=save(shortTrip);
-        v4=java.util.Arrays.copyOf(current,current.length-37);v4[3]=4;
+        v4=java.util.Arrays.copyOf(current,current.length-37-16);v4[3]=4;
         RangeModel migrated=restore(v4);
         same(migrated.monthlyKm,6);same(migrated.monthlyKwh,0.90);
         same(restore(save(migrated)).monthlyKwh,0.90);
@@ -609,11 +611,93 @@ public class RangeTest {
         old.history.add(38.516,7.97,false);
         Sample s=measured(0,0,100,49.7); s.chargeState=1;push(old,s);
         byte[] v6=save(old);
-        byte[] v5=java.util.Arrays.copyOf(v6,v6.length-16);v5[3]=5;
+        byte[] v5=java.util.Arrays.copyOf(v6,v6.length-16-16);v5[3]=5;
         RangeModel state=restore(v5);
         same(state.average(),old.average()); same(state.fullKm(),old.fullKm());
         same(state.monthlyKm,old.monthlyKm);same(state.remainingKm(),old.remainingKm());
         highSoc(state);
+    }
+
+    // A hybrid like the one in the report: CLTC 81 km at 59%, about 137 km full.
+    private static Sample hybrid(double seconds,double km,double soc,double cltc,double kwh,double rated) {
+        Sample s=row(seconds,km,soc);
+        s.instrumentKm=cltc; s.availableKwh=kwh; s.ratedKwh=rated; s.factoryAvg=11.3;
+        return s;
+    }
+
+    private static void firstLaunch() throws Exception {
+        double[][] packs={{12.1,20.5},{24.4,41.3},{Double.NaN,41.3},{12.1,Double.NaN},{Double.NaN,Double.NaN}};
+        for(double[] pack:packs) {
+            RangeModel m=new RangeModel();
+            push(m,hybrid(0,0,59,81,pack[0],pack[1]));
+            same(m.remainingKm(),0.75*81); same(m.fullKm(),0.75*8100/59);
+            ok(new Reading(m).remaining.equals("61"),"hybrid starts at 75% of CLTC");
+            same(m.average(),11.3); // still displayed, never mixed into the range
+            for(int i=1;i<=30;i++)push(m,hybrid(i,0,59,81,pack[0],pack[1]));
+            same(m.remainingKm(),0.75*81);
+            m=restore(save(m)); push(m,hybrid(40,0,59,81,pack[0],pack[1]));
+            same(m.initialKm,0.75*8100/59); same(m.remainingKm(),0.75*81);
+            // Later cluster readings do not move the starting value taken at 59%.
+            push(m,hybrid(60,1,58,60,pack[0]-0.2,pack[1])); same(m.initialKm,0.75*8100/59);
+            ok(m.remainingKm()<0.75*81 && m.remainingKm()>57,"range falls normally from there");
+        }
+        // A 70 km pack stays below the old 100 km minimum, also after a restart.
+        RangeModel small=new RangeModel();
+        push(small,hybrid(0,0,100,70,9,9.5)); same(small.remainingKm(),52.5); same(small.fullKm(),52.5);
+        small=restore(save(small)); same(small.remainingKm(),52.5); same(small.learnedKm,52.5);
+
+        // This car: 219 km at 43% is about the 380 km used so far.
+        RangeModel ev=new RangeModel();
+        push(ev,hybrid(0,0,43,219,21.8,54.6)); same(ev.remainingKm(),164.25);
+        ok(Math.abs(ev.initialKm-380)<3,"the EV keeps nearly the same starting value");
+
+        // CLTC missing or still 0 while the bus starts, then valid.
+        RangeModel late=new RangeModel();
+        push(late,hybrid(0,0,59,Double.NaN,12.1,20.5)); same(late.remainingKm(),224.2);
+        push(late,hybrid(1,0,59,0,12.1,20.5)); same(late.remainingKm(),224.2);
+        push(late,hybrid(2,0.01,59,81,12.1,20.5)); same(late.remainingKm(),0.75*81);
+
+        // First launch near the hybrid's reserve, then a charge gives a better value.
+        RangeModel reserve=new RangeModel();
+        push(reserve,hybrid(0,0,18,4,3.7,20.5)); same(reserve.remainingKm(),3);
+        Sample plug=hybrid(60,0,40,45,8.2,20.5); plug.chargeState=1; push(reserve,plug);
+        same(reserve.initialKm,0.75*4500/40);
+        plug=hybrid(120,0,80,110,16.4,20.5); plug.chargeState=1; push(reserve,plug);
+        same(reserve.initialKm,0.75*11000/80); same(reserve.remainingKm(),82.5);
+        plug=hybrid(180,0,100,200,20.5,20.5); plug.chargeState=2; push(reserve,plug);
+        same(reserve.initialKm,0.75*11000/80); // settled above 50%
+        RangeModel empty=new RangeModel();
+        push(empty,hybrid(0,0,15,0,3,20.5)); same(empty.remainingKm(),0);
+        same(restore(save(empty)).initialKm,20);
+
+        // Learning is unchanged: the starting value fades over 50 km.
+        RangeModel learn=new RangeModel();
+        push(learn,hybrid(0,0,59,81,12.1,20.5));
+        double prior=learn.priorRate();
+        learn.history.add(20,20*0.16,false); same(learn.rate(),(30*prior+20*16)/50);
+        learn.history.add(30,30*0.16,false); same(learn.rate(),16);
+
+        // Upgrade from the public v0.1.0, whose file ends before the new fields.
+        RangeModel old=new RangeModel();
+        push(old,hybrid(0,0,59,Double.NaN,12.1,20.5));
+        byte[] full=save(old), v010=java.util.Arrays.copyOf(full,full.length-16);
+        RangeModel upgraded=restore(v010); same(upgraded.remainingKm(),224.2);
+        push(upgraded,hybrid(60,0,59,81,12.1,20.5)); same(upgraded.remainingKm(),0.75*81);
+
+        // The owner's car has learned more than 50 km: nothing may change.
+        RangeModel car=carState(); full=save(car);
+        RangeModel after=restore(java.util.Arrays.copyOf(full,full.length-16));
+        for(int i=1;i<=600;i++) {
+            // A very different CLTC reading must not matter to the upgraded one.
+            Sample x=measured(60+i,i/60.0,87-i/300,44.3-0.2*i/60.0), y=measured(60+i,i/60.0,87-i/300,44.3-0.2*i/60.0);
+            x.gear=y.gear=12; x.kw=y.kw=12; y.instrumentKm=120;
+            push(car,x); push(after,y);
+            if(i==1||i==600) {
+                same(after.rate(),car.rate()); same(after.fullKm(),car.fullKm()); same(after.remainingKm(),car.remainingKm());
+            }
+        }
+        same(after.initialKm,0.75*12000/87);
+        System.out.printf("Hybrid 81 km CLTC at 59%%: v0.1.0 showed 224 km, now %.1f km%n",0.75*81);
     }
 
     private static void setEstimate(RangeModel m, double km) throws Exception {
@@ -933,10 +1017,43 @@ public class RangeTest {
         for(File f:dir.listFiles()) f.delete(); dir.delete();
     }
 
+    // What a head unit's adbd answers, in the byte order of the wire protocol.
+    private static byte[] adbd(int[] commands,String... data) throws Exception {
+        ByteArrayOutputStream b=new ByteArrayOutputStream();
+        for(int i=0;i<commands.length;i++)AdbShell.send(b,commands[i],7,1,data[i].getBytes("UTF-8"));
+        return b.toByteArray();
+    }
+
+    private static void adbFails(byte[] answer,String reason) {
+        try { AdbShell.run(new ByteArrayInputStream(answer),new ByteArrayOutputStream(),"id"); throw new AssertionError(reason); }
+        catch (IOException expected) { checks++; }
+    }
+
+    private static void adbShell() throws Exception {
+        int[] good={AdbShell.CNXN,AdbShell.OKAY,AdbShell.WRTE,AdbShell.WRTE,AdbShell.CLSE};
+        byte[] answer=adbd(good,"device::","","part 一,"," part 二\n","");
+        ByteArrayOutputStream sent=new ByteArrayOutputStream();
+        ok(AdbShell.run(new ByteArrayInputStream(answer),sent,"appops set x").equals("part 一, part 二"),"output joined");
+        DataInputStream out=new DataInputStream(new ByteArrayInputStream(sent.toByteArray()));
+        AdbShell.Packet p=AdbShell.read(out); ok(p.command==AdbShell.CNXN,"handshake first");
+        p=AdbShell.read(out); ok(p.command==AdbShell.OPEN && new String(p.data,"UTF-8").equals("shell:appops set x\0"),"one shell command");
+        for(int i=0;i<2;i++) { p=AdbShell.read(out); ok(p.command==AdbShell.OKAY && p.arg1==7,"acknowledged"); }
+        ok(out.read()==-1,"nothing else is sent");
+        adbFails(adbd(new int[]{AdbShell.AUTH},"token"),"a unit that wants a key");
+        adbFails(adbd(new int[]{AdbShell.CNXN,AdbShell.CLSE},"device::",""),"shell refused");
+        adbFails(java.util.Arrays.copyOf(answer,answer.length-10),"connection lost");
+        adbFails("HTTP/1.1 400 Bad Request\r\n\r\n".getBytes("UTF-8"),"another service on the port");
+        adbFails(new byte[0],"closed at once");
+        ok(AdbShell.localNames("").isEmpty(),"no listen setting");
+        ok(AdbShell.localNames("tcp:5557,localabstract:").isEmpty(),"no local socket");
+        ok(AdbShell.localNames("localabstract:musicdock-adb").toString().equals("[musicdock-adb]"),"another app's socket");
+        ok(AdbShell.localNames("tcp:5557, localabstract:a,localabstract:b").toString().equals("[a, b]"),"several sockets");
+    }
+
     public static void main(String[] args) throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
         gauge(); day(); learning(); parked(); energy(); dynamic(); longTerm(); barVisibility(); monthly();
-        regeneration(); upgrade(); energyDomain(); coldNight(); journeys(); tripLog();
+        regeneration(); upgrade(); energyDomain(); firstLaunch(); coldNight(); journeys(); tripLog(); adbShell();
         if(args.length>0) {
             RangeModel m=restore(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[0])));
             RangeModel reloaded=restore(save(m));

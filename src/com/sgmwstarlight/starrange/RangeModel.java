@@ -2,12 +2,16 @@ package com.sgmwstarlight.starrange;
 
 import java.io.DataInput;
 import java.io.DataOutput;
+import java.io.EOFException;
 import java.io.IOException;
 import java.util.Calendar;
 
 /** State is confined to the sampling thread. No Android dependency. */
 final class RangeModel {
-    static final double INITIAL_KM = 380;
+    // Full range assumed until the cluster reports its CLTC range. The first valid
+    // reading replaces it with CLTC_SHARE of that, so other packs start right too.
+    static final double INITIAL_KM = 380, CLTC_SHARE = 0.75;
+    private static final double ANCHOR_SOC = 50;
     private static final int FIRST = 0x53520101, PREVIOUS = 0x53520102;
     private static final int ENERGY_VERSION = 0x53520103, HISTORY_VERSION = 0x53520104;
     // 1.8.0 keeps the 1.7.x layout, so a downgrade can still read its statistics.
@@ -26,6 +30,8 @@ final class RangeModel {
     double monthlyKm, monthlyKwh;
     boolean monthMeasured;
     double dailyKm, sinceKm, startSoc, learnedKm = INITIAL_KM;
+    double initialKm = INITIAL_KM;
+    private double initialSoc = Double.NaN; // SOC at which initialKm was taken
     boolean hasCharge, charging, finished, important;
     int installDay;
     private double estimate, odoAtStep;
@@ -77,28 +83,52 @@ final class RangeModel {
         return Math.max(low, Math.min(high, x));
     }
 
+    /**
+     * Starting full range from the cluster's CLTC range. A hybrid keeps a reserve and
+     * shows few or no electric kilometres at a low SOC, so a value taken below 50% is
+     * replaced by one from a higher SOC while the starting value still counts.
+     * Returns true when the shown range must be set again.
+     */
+    private boolean anchor() {
+        boolean first = Double.isNaN(initialSoc);
+        if (!first && (priorKm() == 0 || initialSoc >= ANCHOR_SOC || lastSoc < initialSoc)) return false;
+        if (lastSoc < 5 || !Double.isFinite(instrumentKm)) return false;
+        if (instrumentKm == 0 && lastSoc >= 30) return false; // the bus is still starting
+        double km = clip(CLTC_SHARE * 100 * instrumentKm / lastSoc, 20, 700);
+        boolean corrected = !first && lastSoc == initialSoc;
+        if (corrected && km <= initialKm) return false;
+        initialKm = km;
+        initialSoc = lastSoc;
+        if (cycles == 0) learnedKm = km;
+        important = true;
+        return (first || corrected) && priorKm() > 0;
+    }
+
+    /** Lowest plausible full range: 100 km, less for a hybrid's small pack. */
+    private double floorKm() { return Math.min(100, initialKm / 2); }
+
     // Partial trips inform the live SOC estimate. Only deep cycles update learnedKm.
     private double observed() {
         double drop = startSoc - lastSoc;
         if (drop < 8 || sinceKm < 12) return Double.NaN;
         double value = sinceKm * 100 / drop;
-        return value >= 100 && value <= 700 ? value : Double.NaN;
+        return value >= floorKm() && value <= 700 ? value : Double.NaN;
     }
 
-    // The 380 km starting value is a guess. It counts as this many kilometres
+    // The starting value (75% of CLTC) is a guess. It counts as this many kilometres
     // of evidence on a new install, one less for each kilometre learned, and
     // no longer counts at all once that many kilometres have been learned.
     static final double PRIOR_KM = 50;
     // Share of the last 50 km in the blended rate once the window is full.
-    static final double RECENT_SHARE = 0.5, FACTORY_SHARE = 0.25;
+    static final double RECENT_SHARE = 0.5;
     // Kilometres of driving over which the shown value closes a gap to its target.
     private static final double CATCHUP_KM = 10, DOWN_PER_KM = 1.5, DOWN_LOW = 2.5;
 
     /**
      * Usable energy of a full pack in kWh. The latest completed 100% charge wins:
      * the smoothed history value keeps an old outlier for many fills. Before the
-     * first one, scale the current BMS energy by SOC so that the 380 km prior
-     * means 380 km at 100% on this pack, not on the larger nameplate rating.
+     * first one, scale the current BMS energy by SOC so that the prior
+     * means initialKm at 100% on this pack, not on the larger nameplate rating.
      */
     double capacityKwh() {
         if (lastFullKwh > 0) return lastFullKwh;
@@ -106,13 +136,13 @@ final class RangeModel {
         return ratedKwh;
     }
 
-    /** Weight of the 380 km prior in kilometres: 50 on a new install, 0 from 50 km learned. */
+    /** Weight of the starting value in kilometres: 50 on a new install, 0 from 50 km learned. */
     double priorKm() { return Math.max(0, PRIOR_KM - history.distance()); }
 
-    /** Consumption assumed when nothing has been measured yet, from 380 km per full pack. */
+    /** Consumption assumed when nothing has been measured yet, from initialKm per full pack. */
     double priorRate() {
         double capacity = capacityKwh();
-        return capacity > 0 ? 100 * capacity / INITIAL_KM : Double.NaN;
+        return capacity > 0 ? 100 * capacity / initialKm : Double.NaN;
     }
 
     /**
@@ -126,22 +156,21 @@ final class RangeModel {
         if (Double.isFinite(prior) && longKm > 0) base = (priorKm * prior + longKm * longRate) / (priorKm + longKm);
         else if (longKm > 0) base = longRate;
         else base = prior;
-        double recent = energy.average(), share;
+        // The factory average is only displayed. Some variants report it, and mixing it
+        // in would move a new install away from 75% of CLTC before driving.
+        double recent = energy.average();
         if (Double.isFinite(recent)) {
-            share = RECENT_SHARE * Math.min(1, energy.measuredDistance() / RecentEnergy.WINDOW);
-        } else {
-            recent = factoryAvg;
-            share = factoryAvg >= 3 && factoryAvg <= 100 ? FACTORY_SHARE : 0;
+            double share = RECENT_SHARE * Math.min(1, energy.measuredDistance() / RecentEnergy.WINDOW);
+            if (!Double.isFinite(base)) return recent >= 3 && recent <= 100 ? recent : Double.NaN;
+            // A descent or a single motorway stretch must not swing the whole estimate.
+            base += share * (clip(recent, 0.6 * base, 1.6 * base) - base);
         }
-        if (!Double.isFinite(base)) return share > 0 && recent >= 3 && recent <= 100 ? recent : Double.NaN;
-        // A descent or a single motorway stretch must not swing the whole estimate.
-        if (share > 0) base += share * (clip(recent, 0.6 * base, 1.6 * base) - base);
         return base >= 3 && base <= 100 ? base : Double.NaN;
     }
 
     double fullKm() {
         double capacity = capacityKwh(), rate = rate();
-        if (capacity > 0 && Double.isFinite(rate)) return clip(100 * capacity / rate, 100, 700);
+        if (capacity > 0 && Double.isFinite(rate)) return clip(100 * capacity / rate, floorKm(), 700);
         return distanceFullKm();
     }
 
@@ -379,7 +408,10 @@ final class RangeModel {
         lastOdo = first ? s.odo : Math.max(lastOdo, s.odo);
         updateEnergy(s, boundary || first, ended);
         double before = estimate;
-        updateEstimate(distance, previousSoc, first || boundary, net);
+        boolean seeded = anchor();
+        updateEstimate(distance, previousSoc, first || boundary || seeded, net);
+        // A new install starts at exactly 75% of the CLTC range now on the cluster.
+        if (seeded && history.distance() == 0) estimate = CLTC_SHARE * instrumentKm;
         if (flow.awaitingStep) {
             if (lastSoc == previousSoc) pendingDebit += Math.max(0, before-estimate);
             else pendingDebit = 0; // the SOC step is already a new reference
@@ -410,6 +442,8 @@ final class RangeModel {
         out.writeDouble(monthlyKm); out.writeDouble(monthlyKwh);
         out.writeBoolean(monthMeasured);
         flow.write(out);
+        // Appended without a new version: older releases ignore it and still read the rest.
+        out.writeDouble(initialKm); out.writeDouble(initialSoc);
     }
 
     private void importMonth() {
@@ -461,12 +495,23 @@ final class RangeModel {
             m.monthlyKm = in.readDouble(); m.monthlyKwh = in.readDouble();
             m.monthMeasured = in.readBoolean();
         } else m.importMonth();
-        if (version >= MAGIC) m.flow.read(in);
+        if (version >= MAGIC) {
+            m.flow.read(in);
+            try {
+                double km = in.readDouble(), soc = in.readDouble();
+                if (km >= 20 && km <= 700 && soc >= 0 && soc <= 100) {
+                    m.initialKm = km;
+                    m.initialSoc = soc;
+                }
+            } catch (EOFException older) {
+                // Written by v0.1.0: taken from the next cluster reading.
+            }
+        }
         m.restored = true;
         if (!(m.lastOdo > 0 && m.lastSoc >= 0 && m.lastSoc <= 100 && m.sinceKm >= 0
                 && m.month % 100 >= 1 && m.month % 100 <= 12 && m.monthlyKm >= 0
                 && m.monthlyKm <= 2000000 && Double.isFinite(m.monthlyKwh)
-                && m.dailyKm >= 0 && m.learnedKm >= 100 && m.learnedKm <= 700
+                && m.dailyKm >= 0 && m.learnedKm >= 20 && m.learnedKm <= 700
                 && m.estimate >= 0 && m.estimate <= 700 && m.odoAtStep <= m.lastOdo)) {
             throw new IOException("bad stored values");
         }

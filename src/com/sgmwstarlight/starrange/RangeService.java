@@ -93,6 +93,7 @@ public final class RangeService extends Service {
         worker.post(() -> {
             model = store.load();
             journey = store.loadJourney();
+            AutoGrant.cleanUp();
             car.connect(this, worker);
             tick.run();
         });
@@ -156,7 +157,8 @@ public final class RangeService extends Service {
                     journey.trip.km, (journey.trip.end - journey.trip.start) / 60000.0, journey.trip.kwh,
                     journey.trip.regen, journey.trip.aux, journey.trip.park, journey.trip.bins.size(),
                     journey.since.km, journey.since.measuredKm, journey.since.kwh, journey.since.detailKm,
-                    journey.since.bins.size(), journey.auxKw, s.speed);
+                    journey.since.bins.size(), journey.auxKw, s.speed)
+                    + String.format(Locale.US, " | initial=%.1f prior=%.1f", model.initialKm, model.priorKm());
         } else if (uptime - goodAt > 5000) {
             diagnostics = "no valid sample, gear=" + s.gear + " odo=" + s.odo + " soc=" + s.soc;
             publishMissing();
